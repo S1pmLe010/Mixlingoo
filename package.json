@@ -1,0 +1,15 @@
+{
+  "name": "mixlingo",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch bot.js",
+    "start": "node bot.js"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "dotenv": "^18.0.10",
+    "mongoose": "^9.13.1",
+    "telegraf": "^4.16.3"
+  }
+}
