@@ -62,6 +62,12 @@ const userSchema = new mongoose.Schema({
     default: null
   },
 
+  // Serverless (Vercel) uchun: tanlov jarayoni holati xotirada emas, DB'da saqlanadi.
+  pendingFlow: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null
+  },
+
   history: [{
     text: String,
     answer: String,
@@ -90,9 +96,49 @@ const userSchema = new mongoose.Schema({
 const User = mongoose.models.User ||
   mongoose.model("User", userSchema);
 
+let connectionPromise = null;
+
+// Serverless'da ulanish qayta ishlatiladi (har so'rovda yangi ulanish ochilmaydi).
 export async function connectDB() {
-  await mongoose.connect(process.env.MONGO_URI);
-  console.log("MongoDB connected!");
+  if (mongoose.connection.readyState === 1) return;
+
+  if (!connectionPromise) {
+    connectionPromise = mongoose
+      .connect(process.env.MONGO_URI, {
+        serverSelectionTimeoutMS: 10000
+      })
+      .then(() => console.log("MongoDB connected!"))
+      .catch(error => {
+        connectionPromise = null;
+        throw error;
+      });
+  }
+
+  await connectionPromise;
+}
+
+export async function getFlow(id) {
+  const user = await User.findOne(
+    { telegramId: String(id) },
+    { pendingFlow: 1 }
+  ).lean();
+
+  return user?.pendingFlow || undefined;
+}
+
+export async function setFlow(id, flow) {
+  await User.updateOne(
+    { telegramId: String(id) },
+    { $set: { pendingFlow: flow } },
+    { upsert: true }
+  );
+}
+
+export async function deleteFlow(id) {
+  await User.updateOne(
+    { telegramId: String(id) },
+    { $set: { pendingFlow: null } }
+  );
 }
 
 export async function saveUser(ctx) {

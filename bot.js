@@ -2,6 +2,7 @@
 import "dotenv/config";
 import { setDefaultResultOrder } from "node:dns";
 import { Agent } from "https";
+import { pathToFileURL } from "node:url";
 import { Telegraf, Markup } from "telegraf";
 
 import {
@@ -13,7 +14,10 @@ import {
   setUserLanguage,
   setInterfaceLanguage,
   setLanguageLevel,
-  cancelChallenge
+  cancelChallenge,
+  getFlow,
+  setFlow,
+  deleteFlow
 } from "./database.js";
 
 import {
@@ -38,14 +42,13 @@ const telegramAgent = new Agent({
   timeout: 30000
 });
 
-const bot = new Telegraf(process.env.BOT_TOKEN, {
+export const bot = new Telegraf(process.env.BOT_TOKEN, {
   telegram: {
     agent: telegramAgent
   }
 });
 
 const pendingUsers = new Set();
-const pendingFlows = new Map();
 
 const LEVELS = ["A1", "A2", "B1", "B2", "C1"];
 
@@ -792,7 +795,7 @@ function getSelectedLanguages(mode, mixSelection) {
 
 async function askForNextLevel(ctx) {
   const id = String(ctx.from.id);
-  const flow = pendingFlows.get(id);
+  const flow = await getFlow(id);
 
   if (!flow) return;
 
@@ -824,7 +827,7 @@ async function beginLevelFlow(
     mixSelection
   );
 
-  pendingFlows.set(id, {
+  await setFlow(id, {
     step: "levels",
     mode,
     mixSelection,
@@ -881,12 +884,12 @@ bot.action("back:languages", async ctx => {
 
 async function askForTopic(ctx) {
   const id = String(ctx.from.id);
-  const flow = pendingFlows.get(id);
+  const flow = await getFlow(id);
 
   if (!flow) return;
 
   flow.step = "topic";
-  pendingFlows.set(id, flow);
+  await setFlow(id, flow);
 
   const lang = getLanguage(ctx);
 
@@ -898,7 +901,7 @@ async function askForTopic(ctx) {
 
 async function startCustomTopic(ctx) {
   const id = String(ctx.from.id);
-  const flow = pendingFlows.get(id);
+  const flow = await getFlow(id);
 
   if (!flow) {
     return ctx.reply(
@@ -907,7 +910,7 @@ async function startCustomTopic(ctx) {
   }
 
   flow.step = "customTopic";
-  pendingFlows.set(id, flow);
+  await setFlow(id, flow);
 
   await ctx.reply(
     getLanguage(ctx).customTopicPrompt
@@ -916,7 +919,7 @@ async function startCustomTopic(ctx) {
 
 async function selectTopic(ctx, selectedTopic) {
   const id = String(ctx.from.id);
-  const flow = pendingFlows.get(id);
+  const flow = await getFlow(id);
 
   if (!flow || flow.step !== "topic") {
     return ctx.reply(
@@ -924,7 +927,7 @@ async function selectTopic(ctx, selectedTopic) {
     );
   }
 
-  pendingFlows.delete(id);
+  await deleteFlow(id);
 
   await createChallenge(
     ctx,
@@ -941,7 +944,7 @@ bot.action(/^topic:([a-z]+)$/, async ctx => {
   const topicId = ctx.match[1];
 
   if (topicId === "back") {
-    pendingFlows.delete(String(ctx.from.id));
+    await deleteFlow(String(ctx.from.id));
 
     return ctx.reply(
       getLanguage(ctx).chooseLanguage,
@@ -986,7 +989,7 @@ bot.action(
         level
       );
 
-      const flow = pendingFlows.get(id);
+      const flow = await getFlow(id);
 
       // Profil orqali darajani o'zgartirish.
       if (!flow) {
@@ -1007,14 +1010,14 @@ bot.action(
       flow.index++;
 
       if (flow.index < flow.languages.length) {
-        pendingFlows.set(id, flow);
+        await setFlow(id, flow);
 
         await askForNextLevel(ctx);
 
         return;
       }
 
-      pendingFlows.set(id, flow);
+      await setFlow(id, flow);
 
       await ctx.editMessageText(
         `✅ Darajalar saqlandi!
@@ -1151,7 +1154,7 @@ async function skipChallenge(ctx) {
     const user = await getUser(id);
 
     if (!user?.currentChallenge?.text) {
-      pendingFlows.delete(id);
+      await deleteFlow(id);
 
       return ctx.reply(
         lang.noChallenge,
@@ -1731,7 +1734,7 @@ bot.on("text", async ctx => {
 
   if (answer.startsWith("/")) {
     if (answer === "/cancel") {
-      pendingFlows.delete(id);
+      await deleteFlow(id);
 
       return ctx.reply(
         lang.topicCancelled,
@@ -1743,7 +1746,7 @@ bot.on("text", async ctx => {
   }
 
   // CUSTOM TOPIC INPUT
-  const flow = pendingFlows.get(id);
+  const flow = await getFlow(id);
 
   if (flow?.step === "customTopic") {
     const selectedTopic = answer.trim();
@@ -1756,7 +1759,7 @@ bot.on("text", async ctx => {
       return ctx.reply(lang.topicTooLong);
     }
 
-    pendingFlows.delete(id);
+    await deleteFlow(id);
 
     return createChallenge(
       ctx,
@@ -1969,19 +1972,26 @@ async function start() {
   }
 }
 
-start().catch(error => {
-  console.error(
-    "❌ MIXLINGO startup failed:",
-    error
-  );
+const isMain =
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 
-  process.exit(1);
-});
+// Lokal: `node bot.js` -> polling. Vercel: api/webhook.js bot'ni import qiladi.
+if (isMain) {
+  start().catch(error => {
+    console.error(
+      "❌ MIXLINGO startup failed:",
+      error
+    );
 
-process.once("SIGINT", () => {
-  bot.stop("SIGINT");
-});
+    process.exit(1);
+  });
 
-process.once("SIGTERM", () => {
-  bot.stop("SIGTERM");
-});
+  process.once("SIGINT", () => {
+    bot.stop("SIGINT");
+  });
+
+  process.once("SIGTERM", () => {
+    bot.stop("SIGTERM");
+  });
+}
