@@ -144,6 +144,90 @@ function getLanguages(mode, mixSelection) {
   return ["uz", "en", "ru"];
 }
 
+function getMixInstructions(selectedLanguages) {
+  const languageNamesList = selectedLanguages
+    .map(language => languageNames[language])
+    .join(" + ");
+
+  return `
+SPECIAL MIX MODE — EXTREMELY IMPORTANT:
+
+Selected languages: ${languageNamesList}
+
+You MUST generate a NATURAL CODE-SWITCHING text.
+
+This is NOT a translation exercise.
+This is NOT a bilingual dictionary.
+This is NOT a sentence followed by its translation.
+
+The student must experience how people naturally mix languages while communicating.
+
+STRICT RULES:
+
+1. Mix the selected languages INSIDE the SAME sentences.
+
+2. A sentence can begin in Uzbek, continue in English and finish in Uzbek.
+
+3. Switch languages naturally depending on context.
+
+4. Do NOT write one complete Uzbek sentence followed by its English translation.
+
+5. Do NOT repeat the same idea in another language.
+
+6. Never create patterns like:
+   "Men bugun maktabga bordim."
+   "I went to school today."
+
+7. Instead, create natural mixed expressions like:
+   "Bugun schoolga biroz late bordim, chunki morning juda band o'tdi."
+
+8. Another natural example:
+   "Kecha friends bilan parkda uchrashdik, lekin weather juda cold edi."
+
+9. Another example:
+   "Honestly, bugungi lesson juda interesting bo'ldi, chunki teacher yangi topic tushuntirdi."
+
+10. These examples are ONLY style references.
+    Do not copy them. Generate original situations.
+
+11. Use the selected languages meaningfully.
+    Do not artificially insert random words just to satisfy language mixing.
+
+12. The text must sound like a real person communicating, not a translation engine.
+
+13. Avoid unnatural grammar, random word placement and meaningless combinations.
+
+14. Generate 2-4 connected sentences, approximately 30-65 words.
+
+15. Every sentence should contribute new information to the situation.
+
+16. The languages must be mixed throughout the text, not separated into language-specific paragraphs.
+
+17. The entire challenge must communicate one coherent situation or story.
+
+BEFORE RETURNING JSON:
+Check your generated text:
+- Are the languages genuinely mixed?
+- Does each sentence avoid repeating another sentence's meaning?
+- Does it sound like natural everyday communication?
+- Can a student understand the general meaning?
+
+If any condition fails, rewrite the text before returning it.
+`;
+}
+
+function getSingleLanguageInstructions(language) {
+  return `
+SINGLE LANGUAGE MODE:
+
+Write the entire challenge naturally in ${languageNames[language]}.
+
+Do not mix other languages.
+Do not provide translations.
+Respect the selected CEFR level.
+`;
+}
+
 function normalizeChallenge(
   result,
   mode,
@@ -189,7 +273,7 @@ function normalizeChallenge(
     answerKey: {
       languages: Array.isArray(result.languages)
         ? result.languages
-        : [],
+        : usedLanguages.map(language => languageNames[language]),
 
       meaning: String(result.meaningUz || ""),
 
@@ -223,7 +307,7 @@ export async function generateChallenge(
     .map(language => {
       const level = levels[language] || "B1";
 
-      return `${languageNames[language]}: ${level} — ${levelDescriptions[level]}`;
+      return `${languageNames[language]}: ${level} — ${levelDescriptions[level] || levelDescriptions.B1}`;
     })
     .join("\n");
 
@@ -232,48 +316,54 @@ export async function generateChallenge(
       Math.floor(Math.random() * challengeTopics.length)
     ];
 
+  const languageRules = mode === "mix"
+    ? getMixInstructions(selectedLanguages)
+    : getSingleLanguageInstructions(selectedLanguages[0]);
+
   const prompt = `
 You are MIXLINGO, an expert multilingual language-learning challenge creator.
 
-Your task is to create an original and realistic language-learning text based on the user's chosen topic.
+Your task is to create an original, realistic and interesting language-learning challenge.
 
 USER'S TOPIC:
 ${topic}
 
-LANGUAGES AND THEIR INDIVIDUAL CEFR LEVELS:
+LANGUAGES AND INDIVIDUAL CEFR LEVELS:
 ${languageInstruction}
 
-IMPORTANT TOPIC RULES:
-- The generated text MUST genuinely be about the user's selected topic.
-- Do not replace the topic with a random topic.
-- If the topic is broad, choose an interesting realistic situation within it.
-- If the topic is specific, respect its details.
-- Do not simply repeat the topic as the text.
-- Create a natural conversation, message exchange or short story.
+${languageRules}
 
-LANGUAGE RULES:
-- Use only the selected languages.
-- Respect each language's CEFR level separately.
-- In mixed mode, do not make every language equally difficult if their levels differ.
-- Avoid unnatural language mixing.
-- Do not translate the challenge itself.
-- Use natural expressions and realistic dialogue.
+TOPIC RULES:
+- The generated text MUST genuinely be about the selected topic.
+- Never replace a specific topic with an unrelated topic.
+- Create an interesting realistic situation.
+- The situation can be a conversation, personal experience, message or short story.
+- Avoid generic and repetitive situations.
 
 LEVEL RULES:
-- A1: Very simple sentences and familiar words.
+- A1: Very simple vocabulary and short sentences.
 - A2: Everyday expressions and simple descriptions.
 - B1: Connected sentences, opinions and explanations.
 - B2: Detailed communication and natural expressions.
-- C1: Nuanced expressions, complex structures and subtle context.
+- C1: Nuanced expressions, idioms and complex structures.
 
 CHALLENGE RULES:
 - Approximately 30-65 words.
-- Make the situation interesting and useful.
-- Include some vocabulary worth learning.
-- Choose Easy, Medium or Hard as general challenge difficulty.
-- Every expression in the expressions array must appear in the generated text.
+- Use 2-4 connected sentences.
+- Make the situation interesting and realistic.
+- Choose Easy, Medium or Hard.
+- Include useful vocabulary.
+- Every expression in the expressions array MUST appear in the generated text.
+- Do not include a translation inside the challenge text.
+- Do not explain the text to the student.
+- The student must discover the meaning independently.
+
+MEANING RULE:
+meaningUz must contain a complete and natural Uzbek explanation of the entire challenge.
+It is an answer key for evaluation, NOT part of the displayed challenge.
 
 Return ONLY valid JSON:
+
 {
   "text": "Original challenge text",
   "topic": "The actual topic",
@@ -295,7 +385,7 @@ Return ONLY valid JSON:
 `;
 
   const result = await askAI(prompt, {
-    temperature: 0.9,
+    temperature: mode === "mix" ? 0.95 : 0.8,
     maxOutputTokens: 1800
   });
 
@@ -349,10 +439,16 @@ You are MIXLINGO, a fair and supportive multilingual language teacher.
 Evaluate how well the student understood the challenge.
 
 The student's answer may be in Uzbek, English, Russian or a mixture.
-Do not penalize the student for choosing a different response language.
-Accept natural paraphrases and equivalent explanations.
-Do not invent mistakes.
-Only mark important misunderstandings as missed.
+
+IMPORTANT EVALUATION RULES:
+- Evaluate meaning, not word-for-word translation.
+- Accept natural paraphrases and equivalent explanations.
+- Accept different sentence structures.
+- Do not penalize the student for choosing a different response language.
+- Do not require exact wording from the answer key.
+- Do not invent mistakes.
+- Only mark important misunderstandings as missed.
+- A student can receive a high score even if their explanation uses different words.
 
 SCORING:
 1. Main meaning and intention: 40 points.
@@ -384,6 +480,7 @@ Give a complete, natural Uzbek explanation of the original challenge.
 Explain intention and context, not just word-for-word translation.
 
 Return ONLY valid JSON:
+
 {
   "score": 85,
   "breakdown": {
