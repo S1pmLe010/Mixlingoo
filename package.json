@@ -1,15 +1,26 @@
 {
-  "name": "mixlingo",
-  "version": "1.0.0",
-  "type": "module",
-  "scripts": {
-    "dev": "node --watch bot.js",
-    "start": "node bot.js"
-  },
-  "dependencies": {
-    "@google/genai": "^3.6.1",
-    "dotenv": "^18.0.10",
-    "mongoose": "^9.13.1",
-    "telegraf": "^4.16.3"
-  }
+    "name": "mixlingo",
+    "version": "2.0.0",
+    "type": "module",
+    "scripts": {
+        "dev": "node --watch bot.js",
+        "dev:api": "node --watch server.js",
+        "dev:web": "vite --host 0.0.0.0 miniapp",
+        "build": "vite build miniapp",
+        "start": "node bot.js",
+        "start:api": "node server.js"
+    },
+    "dependencies": {
+        "@google/genai": "^3.6.1",
+        "cors": "^2.8.5",
+        "dotenv": "^18.0.10",
+        "express": "^5.2.1",
+        "mongoose": "^9.13.1",
+        "react": "^19.2.0",
+        "react-dom": "^19.2.0",
+        "telegraf": "^4.16.3"
+    },
+    "devDependencies": {
+        "vite": "^7.3.8"
+    }
 }
