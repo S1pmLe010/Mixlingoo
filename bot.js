@@ -13,7 +13,12 @@ import {
   setUserLanguage,
   setInterfaceLanguage,
   setLanguageLevel,
-  cancelChallenge
+  cancelChallenge,
+  setReminders,
+  claimReminderTarget,
+  activeStreak,
+  dateKey,
+  currentHour
 } from "./database.js";
 
 import {
@@ -46,6 +51,38 @@ const bot = new Telegraf(process.env.BOT_TOKEN, {
 
 const pendingUsers = new Set();
 const pendingFlows = new Map();
+
+// Mini App manzili (https bo'lishi shart). MINI_APP_URL bo'lmasa,
+// WEB_APP_URL ro'yxatidagi birinchi manzil olinadi.
+const MINI_APP_URL = (
+  process.env.MINI_APP_URL ||
+  (process.env.WEB_APP_URL || "").split(",")[0] ||
+  ""
+).trim();
+
+const HAS_MINI_APP = MINI_APP_URL.startsWith("https://");
+
+// Kunlik eslatma soati (Asia/Tashkent bo'yicha).
+const REMINDER_HOUR = Number(process.env.REMINDER_HOUR ?? 19);
+
+// AI so'rovlari limiti (Gemini kvotasini himoya qilish uchun).
+const AI_REQUESTS_PER_HOUR = Number(process.env.AI_REQUESTS_PER_HOUR) || 30;
+const aiUsage = new Map();
+
+function takeAiQuota(id) {
+  const now = Date.now();
+  const recent = (aiUsage.get(id) || [])
+    .filter(time => now - time < 60 * 60 * 1000);
+
+  if (recent.length >= AI_REQUESTS_PER_HOUR) {
+    aiUsage.set(id, recent);
+    return false;
+  }
+
+  recent.push(now);
+  aiUsage.set(id, recent);
+  return true;
+}
 
 const LEVELS = ["A1", "A2", "B1", "B2", "C1"];
 
@@ -195,6 +232,18 @@ Mavzuni yuboring. AI aynan shu mavzuda challenge yaratadi.`,
 
 Powered by Gemini AI.`,
 
+    openApp: "📱 Mini App'ni ochish",
+    streak: "Streak",
+    bestStreak: "Eng uzun streak",
+    days: "kun",
+    vocabularyCount: "Lug'atdagi so'zlar",
+    rateLimited: "⏳ So'rovlar limiti tugadi. Birozdan keyin qayta urinib ko'ring.",
+    remindersOn: "🔔 Kunlik eslatmalar yoqildi. O'chirish uchun: /reminders",
+    remindersOff: "🔕 Kunlik eslatmalar o'chirildi. Yoqish uchun: /reminders",
+    reminderText: streak => streak > 0
+      ? `🔥 Sizda ${streak} kunlik streak bor! Bugun bitta challenge bajaring, aks holda u uziladi.`
+      : "👋 Bugun hali challenge bajarmadingiz. 2 daqiqa vaqt ajratib, bittasini ishlaymizmi?",
+
     task: `YOUR TASK:
 
 1. Matnning umumiy ma'nosini tushuntiring.
@@ -321,6 +370,18 @@ Send your topic. AI will create a challenge based on it.`,
 
 Powered by Gemini AI.`,
 
+    openApp: "📱 Open Mini App",
+    streak: "Streak",
+    bestStreak: "Longest streak",
+    days: "days",
+    vocabularyCount: "Words in vocabulary",
+    rateLimited: "⏳ Request limit reached. Please try again later.",
+    remindersOn: "🔔 Daily reminders are on. To turn off: /reminders",
+    remindersOff: "🔕 Daily reminders are off. To turn on: /reminders",
+    reminderText: streak => streak > 0
+      ? `🔥 You have a ${streak}-day streak! Complete one challenge today to keep it.`
+      : "👋 You haven't done a challenge today. Got 2 minutes for one?",
+
     task: `YOUR TASK:
 
 1. Explain the overall meaning.
@@ -446,6 +507,18 @@ You may answer in Uzbek, English, Russian or a mixture.
 🎯 Уровни CEFR
 
 Powered by Gemini AI.`,
+
+    openApp: "📱 Открыть Mini App",
+    streak: "Серия",
+    bestStreak: "Лучшая серия",
+    days: "дн.",
+    vocabularyCount: "Слов в словаре",
+    rateLimited: "⏳ Лимит запросов исчерпан. Попробуйте позже.",
+    remindersOn: "🔔 Ежедневные напоминания включены. Выключить: /reminders",
+    remindersOff: "🔕 Ежедневные напоминания выключены. Включить: /reminders",
+    reminderText: streak => streak > 0
+      ? `🔥 Ваша серия — ${streak} дн.! Выполните одно задание сегодня, чтобы её сохранить.`
+      : "👋 Сегодня вы ещё не выполняли задание. Найдётся 2 минуты?",
 
     task: `ВАША ЗАДАЧА:
 
@@ -606,13 +679,31 @@ function getLanguageText(language, key) {
 // ========================================
 
 function mainMenu(lang) {
-  return Markup.keyboard([
+  const rows = [
     [lang.start],
     [lang.skip],
     [lang.stats, lang.history],
     [lang.profile, lang.about]
-  ]).resize();
+  ];
+
+  if (HAS_MINI_APP) {
+    rows.push([
+      Markup.button.webApp(lang.openApp, MINI_APP_URL)
+    ]);
+  }
+
+  return Markup.keyboard(rows).resize();
 }
+
+// Menyu tugmalari barcha interfeys tillarida taniladi —
+// til o'zgarganda eski klaviaturadagi tugmalar ham ishlayveradi.
+const MENU_KEYS = ["start", "skip", "stats", "history", "profile", "about"];
+
+const menuLookup = new Map(
+  Object.values(languages).flatMap(pack =>
+    MENU_KEYS.map(key => [pack[key], key])
+  )
+);
 
 function interfaceKeyboard() {
   return Markup.inlineKeyboard([
@@ -1051,6 +1142,10 @@ async function createChallenge(
 
   if (pendingUsers.has(id)) {
     return ctx.reply(lang.wait);
+  }
+
+  if (!takeAiQuota(id)) {
+    return ctx.reply(lang.rateLimited, mainMenu(lang));
   }
 
   pendingUsers.add(id);
@@ -1528,7 +1623,13 @@ async function showStatistics(ctx) {
 
 📈 ${lang.average}: ${average}/100
 
-🏆 ${lang.best}: ${bestScore}/100`,
+🏆 ${lang.best}: ${bestScore}/100
+
+🔥 ${lang.streak}: ${activeStreak(user)} ${lang.days}
+
+🥇 ${lang.bestStreak}: ${user.bestStreak || 0} ${lang.days}
+
+📚 ${lang.vocabularyCount}: ${(user.vocabulary || []).length}`,
       mainMenu(lang)
     );
   } catch (error) {
@@ -1721,6 +1822,86 @@ async function showAbout(ctx) {
 }
 
 // ========================================
+// DAILY REMINDERS
+// ========================================
+
+bot.command("reminders", async ctx => {
+  const lang = getLanguage(ctx);
+
+  try {
+    const user = await getUser(ctx.from.id);
+
+    if (!user) {
+      return ctx.reply(lang.startFirst);
+    }
+
+    const enabled = user.remindersEnabled === false;
+    await setReminders(ctx.from.id, enabled);
+
+    await ctx.reply(
+      enabled ? lang.remindersOn : lang.remindersOff,
+      mainMenu(lang)
+    );
+  } catch (error) {
+    console.error("Reminders toggle error:", error);
+  }
+});
+
+let reminderRunning = false;
+
+async function sendDailyReminders() {
+  if (
+    reminderRunning ||
+    !Number.isInteger(REMINDER_HOUR) ||
+    REMINDER_HOUR < 0 ||
+    currentHour() !== REMINDER_HOUR
+  ) {
+    return;
+  }
+
+  reminderRunning = true;
+  const today = dateKey();
+  let sent = 0;
+
+  try {
+    let user;
+
+    // Har bir foydalanuvchi atomar "band qilinadi", shuning uchun
+    // bot qayta ishga tushsa ham eslatma ikki marta yuborilmaydi.
+    while ((user = await claimReminderTarget(today))) {
+      const lang = languages[user.interfaceLanguage] || languages.uz;
+
+      try {
+        await bot.telegram.sendMessage(
+          user.telegramId,
+          lang.reminderText(activeStreak(user)),
+          mainMenu(lang)
+        );
+        sent++;
+      } catch (error) {
+        // 403: foydalanuvchi botni bloklagan — boshqa yubormaymiz.
+        if (error?.response?.error_code === 403) {
+          await setReminders(user.telegramId, false);
+        } else {
+          console.warn("Reminder failed:", error.message);
+        }
+      }
+
+      // Telegram limiti: sekundiga ~30 xabardan oshmaslik.
+      await sleep(50);
+    }
+  } catch (error) {
+    console.error("Daily reminders error:", error);
+  } finally {
+    reminderRunning = false;
+
+    if (sent) {
+      console.log(`🔔 Daily reminders sent: ${sent}`);
+    }
+  }
+}
+
+// ========================================
 // TEXT HANDLER
 // ========================================
 
@@ -1769,36 +1950,38 @@ bot.on("text", async ctx => {
 
   // MENU BUTTONS
   const menuActions = {
-    [lang.start]: async () => {
+    start: async () => {
       await ctx.reply(
         lang.chooseLanguage,
         languageKeyboard
       );
     },
 
-    [lang.skip]: async () => {
+    skip: async () => {
       await skipChallenge(ctx);
     },
 
-    [lang.stats]: async () => {
+    stats: async () => {
       await showStatistics(ctx);
     },
 
-    [lang.history]: async () => {
+    history: async () => {
       await showHistory(ctx);
     },
 
-    [lang.profile]: async () => {
+    profile: async () => {
       await showProfile(ctx);
     },
 
-    [lang.about]: async () => {
+    about: async () => {
       await showAbout(ctx);
     }
   };
 
-  if (menuActions[answer]) {
-    return menuActions[answer]();
+  const menuKey = menuLookup.get(answer);
+
+  if (menuKey) {
+    return menuActions[menuKey]();
   }
 
   if (pendingUsers.has(id)) {
@@ -1824,6 +2007,10 @@ bot.on("text", async ctx => {
         lang.startChallengeFirst,
         mainMenu(lang)
       );
+    }
+
+    if (!takeAiQuota(id)) {
+      return ctx.reply(lang.rateLimited);
     }
 
     await ctx.reply(lang.checking);
@@ -1856,7 +2043,9 @@ bot.on("text", async ctx => {
     }
 
     await ctx.reply(
-      resultSummary(result, lang),
+      `${resultSummary(result, lang)}
+
+🔥 ${lang.streak}: ${saved.streak || 1} ${lang.days}`,
       resultKeyboard(lang)
     );
   } catch (error) {
@@ -1935,11 +2124,17 @@ async function start() {
         `📡 Telegram connection attempt ${attempt}/5`
       );
 
-      await bot.launch({
-        dropPendingUpdates: true
-      });
-
-      console.log("✅ MIXLINGO is running!");
+      // Telegraf 4.16: launch() bot to'xtaguncha tugamaydi,
+      // shuning uchun ishga tushganini onLaunch callback bildiradi.
+      await bot.launch(
+        { dropPendingUpdates: true },
+        () => {
+          console.log("✅ MIXLINGO is running!");
+          onLaunched().catch(error =>
+            console.error("Post-launch setup error:", error)
+          );
+        }
+      );
 
       return;
     } catch (error) {
@@ -1967,6 +2162,33 @@ async function start() {
       await sleep(delay);
     }
   }
+}
+
+async function onLaunched() {
+  await bot.telegram.setMyCommands([
+    { command: "start", description: "Start / Boshlash" },
+    { command: "skip", description: "Skip challenge" },
+    { command: "language", description: "Interface language" },
+    { command: "reminders", description: "Daily reminders on/off" }
+  ]);
+
+  if (HAS_MINI_APP) {
+    await bot.telegram.setChatMenuButton({
+      menuButton: {
+        type: "web_app",
+        text: "MIXLINGO",
+        web_app: { url: MINI_APP_URL }
+      }
+    });
+    console.log(`📱 Mini App: ${MINI_APP_URL}`);
+  } else {
+    console.warn(
+      "⚠️ MINI_APP_URL (https) berilmagan — Mini App tugmasi ko'rsatilmaydi."
+    );
+  }
+
+  setInterval(sendDailyReminders, 10 * 60 * 1000).unref();
+  sendDailyReminders();
 }
 
 start().catch(error => {

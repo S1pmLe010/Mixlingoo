@@ -12,7 +12,8 @@ import {
   cancelChallenge,
   setInterfaceLanguage,
   setUserLanguage,
-  setLanguageLevel
+  setLanguageLevel,
+  activeStreak
 } from "./database.js";
 
 import {
@@ -176,6 +177,69 @@ app.use("/api", (req, res, next) => {
 });
 
 // ==========================================
+// AI RATE LIMIT
+// ==========================================
+
+// Gemini kvotasini himoya qilish: har bir foydalanuvchi uchun
+// bir vaqtda bitta AI so'rovi va soatiga cheklangan son.
+const AI_REQUESTS_PER_HOUR = Number(process.env.AI_REQUESTS_PER_HOUR) || 30;
+const HOUR_MS = 60 * 60 * 1000;
+const aiUsage = new Map();
+const aiInProgress = new Set();
+
+function aiLimit(req, res, next) {
+  const id = req.telegramUser.id;
+  const now = Date.now();
+
+  if (aiInProgress.has(id)) {
+    return res.status(429).json({
+      success: false,
+      message: "Avvalgi so'rov tugashini kuting."
+    });
+  }
+
+  const recent = (aiUsage.get(id) || [])
+    .filter(time => now - time < HOUR_MS);
+
+  if (recent.length >= AI_REQUESTS_PER_HOUR) {
+    aiUsage.set(id, recent);
+
+    return res.status(429).json({
+      success: false,
+      message: "So'rovlar limiti tugadi. Birozdan keyin urinib ko'ring."
+    });
+  }
+
+  recent.push(now);
+  aiUsage.set(id, recent);
+  aiInProgress.add(id);
+
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      aiInProgress.delete(id);
+    }
+  };
+
+  res.on("finish", release);
+  res.on("close", release);
+
+  next();
+}
+
+// Eski yozuvlarni vaqti-vaqti bilan tozalash (xotira o'smasligi uchun).
+setInterval(() => {
+  const now = Date.now();
+
+  for (const [id, times] of aiUsage) {
+    if (!times.some(time => now - time < HOUR_MS)) {
+      aiUsage.delete(id);
+    }
+  }
+}, 10 * 60 * 1000).unref();
+
+// ==========================================
 // HELPERS
 // ==========================================
 
@@ -206,6 +270,9 @@ function publicProfile(user) {
     selectedMix: user.selectedMix,
     completedChallenges: user.completedChallenges,
     totalScore: user.totalScore,
+    streak: activeStreak(user),
+    bestStreak: user.bestStreak || 0,
+    remindersEnabled: user.remindersEnabled !== false,
     currentChallenge: publicChallenge(user.currentChallenge),
     createdAt: user.createdAt
   };
@@ -224,7 +291,10 @@ function getStatistics(user) {
     bestScore: Math.max(
       0,
       ...(user.history || []).map(item => Number(item.score) || 0)
-    )
+    ),
+    streak: activeStreak(user),
+    bestStreak: user.bestStreak || 0,
+    vocabularyCount: (user.vocabulary || []).length
   };
 }
 
@@ -350,7 +420,7 @@ app.patch("/api/profile/language-mode", async (req, res) => {
 // CHALLENGE GENERATION
 // ==========================================
 
-app.post("/api/challenges/generate", async (req, res) => {
+app.post("/api/challenges/generate", aiLimit, async (req, res) => {
   const user = req.dbUser;
 
   const mode = req.body.mode || user.selectedMode || "mix";
@@ -399,7 +469,7 @@ app.post("/api/challenges/generate", async (req, res) => {
 // CHALLENGE SUBMISSION
 // ==========================================
 
-app.post("/api/challenges/submit", async (req, res) => {
+app.post("/api/challenges/submit", aiLimit, async (req, res) => {
   const user = req.dbUser;
   const answer = typeof req.body.answer === "string"
     ? req.body.answer.trim()
@@ -504,21 +574,35 @@ app.get("/api/history", (req, res) => {
 // ==========================================
 
 app.get("/api/vocabulary", (req, res) => {
-  const history = req.dbUser.history || [];
   const vocabularyMap = new Map();
 
-  for (const item of [...history].reverse()) {
+  const add = (word, createdAt) => {
+    if (!word?.word) return;
+
+    const key = word.word.trim().toLowerCase();
+
+    if (!vocabularyMap.has(key)) {
+      const plain = word.toObject?.() || word;
+
+      vocabularyMap.set(key, {
+        word: plain.word,
+        language: plain.language,
+        meaningUz: plain.meaningUz,
+        example: plain.example,
+        createdAt: plain.createdAt || createdAt
+      });
+    }
+  };
+
+  // Yangi doimiy lug'at (eng yangisi birinchi).
+  for (const word of [...(req.dbUser.vocabulary || [])].reverse()) {
+    add(word);
+  }
+
+  // Eski foydalanuvchilar uchun: history ichidagi so'zlar ham qo'shiladi.
+  for (const item of [...(req.dbUser.history || [])].reverse()) {
     for (const word of item.vocabulary || []) {
-      if (!word?.word) continue;
-
-      const key = word.word.trim().toLowerCase();
-
-      if (!vocabularyMap.has(key)) {
-        vocabularyMap.set(key, {
-          ...word.toObject?.() || word,
-          createdAt: item.createdAt
-        });
-      }
+      add(word, item.createdAt);
     }
   }
 
