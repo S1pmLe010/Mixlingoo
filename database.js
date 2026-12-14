@@ -44,6 +44,26 @@ const userSchema = new mongoose.Schema({
     default: 0
   },
 
+  // Kunlik streak (Asia/Tashkent sanasi bo'yicha, "YYYY-MM-DD").
+  streak: { type: Number, default: 0 },
+  bestStreak: { type: Number, default: 0 },
+  lastActiveDate: { type: String, default: null },
+
+  // Kunlik eslatma.
+  remindersEnabled: { type: Boolean, default: true },
+  lastReminderDate: { type: String, default: null },
+
+  // Doimiy lug'at: history 30 ta bilan cheklangani uchun so'zlar
+  // alohida saqlanadi va yo'qolib ketmaydi.
+  vocabulary: [{
+    _id: false,
+    word: String,
+    language: String,
+    meaningUz: String,
+    example: String,
+    createdAt: { type: Date, default: Date.now }
+  }],
+
   currentChallenge: {
     text: String,
     topic: String,
@@ -89,6 +109,50 @@ const userSchema = new mongoose.Schema({
 
 const User = mongoose.models.User ||
   mongoose.model("User", userSchema);
+
+const TIME_ZONE = process.env.TIME_ZONE || "Asia/Tashkent";
+const VOCABULARY_LIMIT = 500;
+
+// "YYYY-MM-DD" ko'rinishidagi sana, berilgan vaqt zonasida.
+export function dateKey(date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(date);
+}
+
+export function currentHour(date = new Date()) {
+  return Number(new Intl.DateTimeFormat("en-GB", {
+    timeZone: TIME_ZONE,
+    hour: "2-digit",
+    hourCycle: "h23"
+  }).format(date));
+}
+
+function previousDateKey(key) {
+  const date = new Date(`${key}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
+// Foydalanuvchi bugun challenge'ni tugatmagan bo'lsa ham,
+// kechagi kundan keyin uzilmagan streak'ni qaytaradi.
+export function activeStreak(user) {
+  if (!user?.lastActiveDate) return 0;
+
+  const today = dateKey();
+
+  if (
+    user.lastActiveDate === today ||
+    user.lastActiveDate === previousDateKey(today)
+  ) {
+    return user.streak || 0;
+  }
+
+  return 0;
+}
 
 export async function connectDB() {
   await mongoose.connect(process.env.MONGO_URI);
@@ -221,7 +285,7 @@ export async function finishChallenge(id, answer, result) {
     createdAt: new Date()
   };
 
-  return User.findOneAndUpdate(
+  const updated = await User.findOneAndUpdate(
     {
       telegramId: String(id),
       "currentChallenge.text": result.challengeText
@@ -247,6 +311,92 @@ export async function finishChallenge(id, answer, result) {
         currentChallenge: 1
       }
     },
+    { returnDocument: "after" }
+  );
+
+  if (!updated) {
+    return null;
+  }
+
+  return updateProgress(updated, resultData.vocabulary);
+}
+
+async function updateProgress(user, newWords = []) {
+  const today = dateKey();
+  let streak = user.streak || 0;
+
+  if (user.lastActiveDate !== today) {
+    streak = user.lastActiveDate === previousDateKey(today)
+      ? streak + 1
+      : 1;
+  }
+
+  const known = new Set(
+    (user.vocabulary || []).map(item =>
+      String(item.word || "").trim().toLowerCase()
+    )
+  );
+
+  const additions = [];
+
+  for (const item of newWords || []) {
+    const key = String(item?.word || "").trim().toLowerCase();
+
+    if (!key || known.has(key)) continue;
+
+    known.add(key);
+    additions.push({
+      word: String(item.word).trim(),
+      language: String(item.language || ""),
+      meaningUz: String(item.meaningUz || ""),
+      example: String(item.example || ""),
+      createdAt: new Date()
+    });
+  }
+
+  const update = {
+    $set: {
+      streak,
+      bestStreak: Math.max(user.bestStreak || 0, streak),
+      lastActiveDate: today
+    }
+  };
+
+  if (additions.length) {
+    update.$push = {
+      vocabulary: {
+        $each: additions,
+        $slice: -VOCABULARY_LIMIT
+      }
+    };
+  }
+
+  return User.findOneAndUpdate(
+    { _id: user._id },
+    update,
+    { returnDocument: "after" }
+  );
+}
+
+export async function setReminders(id, enabled) {
+  return User.findOneAndUpdate(
+    { telegramId: String(id) },
+    { $set: { remindersEnabled: Boolean(enabled) } },
+    { returnDocument: "after" }
+  );
+}
+
+// Bugun hali faol bo'lmagan va bugun eslatma olmagan foydalanuvchini
+// atomar ravishda "eslatildi" deb belgilaydi (ikki marta yuborilmaydi).
+export async function claimReminderTarget(today = dateKey()) {
+  return User.findOneAndUpdate(
+    {
+      remindersEnabled: { $ne: false },
+      completedChallenges: { $gte: 1 },
+      lastActiveDate: { $ne: today },
+      lastReminderDate: { $ne: today }
+    },
+    { $set: { lastReminderDate: today } },
     { returnDocument: "after" }
   );
 }

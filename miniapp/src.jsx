@@ -21,6 +21,8 @@ const translations = {
     completed: "Yakunlangan challenge",
     average: "O‘rtacha ball",
     best: "Eng yaxshi ball",
+    streak: "Streak (kun)",
+    bestStreak: "Eng uzun streak",
     recent: "So‘nggi natijalar",
     noHistory: "Hozircha natijalar yo‘q.",
     generate: "Yangi challenge yaratish",
@@ -87,6 +89,8 @@ const translations = {
     completed: "Completed challenges",
     average: "Average score",
     best: "Best score",
+    streak: "Streak (days)",
+    bestStreak: "Longest streak",
     recent: "Recent results",
     noHistory: "No results yet.",
     generate: "Generate challenge",
@@ -153,6 +157,8 @@ const translations = {
     completed: "Завершённые задания",
     average: "Средний балл",
     best: "Лучший результат",
+    streak: "Серия (дни)",
+    bestStreak: "Лучшая серия",
     recent: "Последние результаты",
     noHistory: "Результатов пока нет.",
     generate: "Создать задание",
@@ -542,6 +548,7 @@ function App() {
               <StatCard label={t("completed")} value={statistics?.completedChallenges || 0} icon="check" />
               <StatCard label={t("average")} value={`${statistics?.averageScore || 0}%`} icon="chart" />
               <StatCard label={t("best")} value={`${statistics?.bestScore || 0}%`} icon="spark" />
+              <StatCard label={t("streak")} value={`🔥 ${statistics?.streak || 0}`} icon="spark" />
             </div>
 
             <div className="section-heading">
@@ -728,6 +735,8 @@ function App() {
               <StatCard label={t("total")} value={statistics?.totalScore || 0} icon="chart" />
               <StatCard label={t("average")} value={`${statistics?.averageScore || 0}%`} icon="spark" />
               <StatCard label={t("best")} value={`${statistics?.bestScore || 0}%`} icon="check" />
+              <StatCard label={t("streak")} value={`🔥 ${statistics?.streak || 0}`} icon="spark" />
+              <StatCard label={t("bestStreak")} value={statistics?.bestStreak || 0} icon="chart" />
             </div>
 
             <div className="progress-card">
